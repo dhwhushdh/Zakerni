@@ -1,0 +1,392 @@
+package com.zakerni.app
+
+import android.Manifest
+import android.app.*
+import android.content.*
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.batoulapps.adhan.*
+import java.text.SimpleDateFormat
+import java.util.*
+
+private val Bg = Color(0xFF080A0D)
+private val Panel = Color(0xFF15191F)
+private val Green = Color(0xFF63D6A4)
+private val Muted = Color(0xFF9AA4AF)
+
+class MainActivity : ComponentActivity() {
+    private var lat = 30.0444
+    private var lon = 31.2357
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { updateLocationAndSchedule() }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        createChannel()
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            permissionLauncher.launch(arrayOf(
+                Manifest.permission.POST_NOTIFICATIONS,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ))
+        } else updateLocationAndSchedule()
+
+        setContent { ZakerniApp(lat, lon) }
+    }
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(
+                "prayers", "تنبيهات الصلاة",
+                NotificationManager.IMPORTANCE_HIGH
+            )
+            getSystemService(NotificationManager::class.java)
+                .createNotificationChannel(channel)
+        }
+    }
+
+    private fun updateLocationAndSchedule() {
+        try {
+            val lm = getSystemService(LOCATION_SERVICE) as LocationManager
+            val granted =
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+            if (granted) {
+                val loc: Location? = lm.getProviders(true).asSequence().mapNotNull {
+                    try { lm.getLastKnownLocation(it) }
+                    catch (_: SecurityException) { null }
+                }.maxByOrNull { it.time }
+
+                if (loc != null) {
+                    lat = loc.latitude
+                    lon = loc.longitude
+                }
+            }
+            schedulePrayerNotifications(this, lat, lon)
+        } catch (_: Exception) {
+            schedulePrayerNotifications(this, lat, lon)
+        }
+    }
+}
+
+@Composable
+fun ZakerniApp(lat: Double, lon: Double) {
+    var tab by remember { mutableIntStateOf(0) }
+    var count by remember { mutableIntStateOf(0) }
+    val prayers = remember(lat, lon) { getPrayerList(lat, lon) }
+
+    MaterialTheme(colorScheme = darkColorScheme(
+        primary = Green,
+        background = Bg,
+        surface = Panel,
+        onBackground = Color.White,
+        onSurface = Color.White
+    )) {
+        Scaffold(
+            containerColor = Bg,
+            bottomBar = {
+                NavigationBar(containerColor = Panel) {
+                    NavigationBarItem(
+                        selected = tab == 0,
+                        onClick = { tab = 0 },
+                        icon = { Icon(Icons.Default.Mosque, null) },
+                        label = { Text("الصلاة") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 1,
+                        onClick = { tab = 1 },
+                        icon = { Icon(Icons.Default.MenuBook, null) },
+                        label = { Text("الأذكار") }
+                    )
+                    NavigationBarItem(
+                        selected = tab == 2,
+                        onClick = { tab = 2 },
+                        icon = { Icon(Icons.Default.Fingerprint, null) },
+                        label = { Text("التسبيح") }
+                    )
+                }
+            }
+        ) { pad ->
+            Column(
+                Modifier.fillMaxSize().padding(pad).padding(18.dp)
+            ) {
+                Text(
+                    "ذَكِّرني",
+                    color = Green,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    "رفيقك اليومي للعبادة",
+                    color = Muted,
+                    fontSize = 14.sp
+                )
+                Spacer(Modifier.height(18.dp))
+
+                when (tab) {
+                    0 -> PrayerScreen(prayers)
+                    1 -> AdhkarScreen()
+                    else -> TasbeehScreen(count) { count = it }
+                }
+            }
+        }
+    }
+}
+
+data class PrayerItem(
+    val name: String,
+    val time: String,
+    val date: Date
+)
+
+fun getPrayerList(lat: Double, lon: Double): List<PrayerItem> {
+    val coords = Coordinates(lat, lon)
+    val params = CalculationMethod.EGYPTIAN.parameters
+    params.madhab = Madhab.SHAFI
+
+    val pt = PrayerTimes(
+        coords,
+        DateComponents.from(Date()),
+        params
+    )
+
+    val fmt = SimpleDateFormat("hh:mm a", Locale("ar"))
+
+    return listOf(
+        PrayerItem("الفجر", fmt.format(pt.fajr), pt.fajr),
+        PrayerItem("الشروق", fmt.format(pt.sunrise), pt.sunrise),
+        PrayerItem("الظهر", fmt.format(pt.dhuhr), pt.dhuhr),
+        PrayerItem("العصر", fmt.format(pt.asr), pt.asr),
+        PrayerItem("المغرب", fmt.format(pt.maghrib), pt.maghrib),
+        PrayerItem("العشاء", fmt.format(pt.isha), pt.isha)
+    )
+}
+
+@Composable
+fun PrayerScreen(prayers: List<PrayerItem>) {
+    Text(
+        "مواقيت الصلاة اليوم",
+        color = Color.White,
+        fontSize = 20.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    Spacer(Modifier.height(12.dp))
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(prayers) { p ->
+            Row(
+                Modifier.fillMaxWidth()
+                    .background(Panel, RoundedCornerShape(16.dp))
+                    .padding(18.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(p.name, color = Color.White, fontSize = 17.sp)
+                Text(
+                    p.time,
+                    color = Green,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+
+    Spacer(Modifier.height(12.dp))
+    Text(
+        "طريقة الحساب: الهيئة المصرية العامة للمساحة",
+        color = Muted,
+        fontSize = 12.sp
+    )
+}
+
+private val morning = listOf(
+    "أَصْبَحْنَا وَأَصْبَحَ الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ.",
+    "اللَّهُمَّ بِكَ أَصْبَحْنَا وَبِكَ أَمْسَيْنَا وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ النُّشُورُ.",
+    "سُبْحَانَ اللَّهِ وَبِحَمْدِهِ."
+)
+
+private val evening = listOf(
+    "أَمْسَيْنَا وَأَمْسَى الْمُلْكُ لِلَّهِ، وَالْحَمْدُ لِلَّهِ.",
+    "اللَّهُمَّ بِكَ أَمْسَيْنَا وَبِكَ أَصْبَحْنَا وَبِكَ نَحْيَا وَبِكَ نَمُوتُ وَإِلَيْكَ الْمَصِيرُ.",
+    "أَسْتَغْفِرُ اللَّهَ وَأَتُوبُ إِلَيْهِ."
+)
+
+@Composable
+fun AdhkarScreen() {
+    var eveningMode by remember { mutableStateOf(false) }
+    val list = if (eveningMode) evening else morning
+
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = !eveningMode,
+                onClick = { eveningMode = false },
+                label = { Text("أذكار الصباح") }
+            )
+            FilterChip(
+                selected = eveningMode,
+                onClick = { eveningMode = true },
+                label = { Text("أذكار المساء") }
+            )
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            items(list) { item ->
+                Text(
+                    item,
+                    Modifier.fillMaxWidth()
+                        .background(Panel, RoundedCornerShape(16.dp))
+                        .padding(18.dp),
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    lineHeight = 30.sp
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TasbeehScreen(count: Int, onCount: (Int) -> Unit) {
+    Column(
+        Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("عداد التسبيح", color = Muted, fontSize = 18.sp)
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            count.toString(),
+            color = Green,
+            fontSize = 64.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        Spacer(Modifier.height(24.dp))
+
+        Button(
+            onClick = { onCount(count + 1) },
+            colors = ButtonDefaults.buttonColors(containerColor = Green)
+        ) {
+            Text(
+                "سبّح",
+                color = Bg,
+                fontSize = 20.sp,
+                modifier = Modifier.padding(
+                    horizontal = 32.dp,
+                    vertical = 8.dp
+                )
+            )
+        }
+
+        TextButton(onClick = { onCount(0) }) {
+            Text("تصفير العداد", color = Muted)
+        }
+    }
+}
+
+fun schedulePrayerNotifications(
+    context: Context,
+    lat: Double,
+    lon: Double
+) {
+    try {
+        val params = CalculationMethod.EGYPTIAN.parameters
+        params.madhab = Madhab.SHAFI
+
+        val prayers = PrayerTimes(
+            Coordinates(lat, lon),
+            DateComponents.from(Date()),
+            params
+        )
+
+        val entries = listOf(
+            "الفجر" to prayers.fajr,
+            "الظهر" to prayers.dhuhr,
+            "العصر" to prayers.asr,
+            "المغرب" to prayers.maghrib,
+            "العشاء" to prayers.isha
+        )
+
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+
+        entries.forEachIndexed { i, pair ->
+            if (pair.second.after(Date())) {
+                val intent = Intent(
+                    context,
+                    PrayerAlarmReceiver::class.java
+                ).putExtra("name", pair.first)
+
+                val pi = PendingIntent.getBroadcast(
+                    context,
+                    i,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                am.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    pair.second.time,
+                    pi
+                )
+            }
+        }
+    } catch (_: Exception) { }
+}
+
+class PrayerAlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val name = intent.getStringExtra("name") ?: "الصلاة"
+
+        val notification =
+            if (Build.VERSION.SDK_INT >= 26) {
+                Notification.Builder(context, "prayers")
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle("حان الآن موعد صلاة $name")
+                    .setContentText("حيّ على الصلاة")
+                    .setAutoCancel(true)
+                    .build()
+            } else {
+                Notification.Builder(context)
+                    .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                    .setContentTitle("حان الآن موعد صلاة $name")
+                    .setContentText("حيّ على الصلاة")
+                    .setAutoCancel(true)
+                    .build()
+            }
+
+        context.getSystemService(NotificationManager::class.java)
+            .notify(name.hashCode(), notification)
+    }
+}
